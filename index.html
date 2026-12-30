@@ -909,7 +909,7 @@ $('favNowBtn').onclick = () => { if (current) toggleFav(current.url); };
 $('pipBtn').onclick = () => { if (document.pictureInPictureElement) document.exitPictureInPicture(); else video.requestPictureInPicture?.().catch(() => {}); };
 $('copyUrlBtn').onclick = () => { if (current) navigator.clipboard?.writeText(current.url).then(() => setStatus('스트림 URL 복사 완료')); };
 
-document.querySelectorAll('.presets .chip').forEach(b => {
+document.querySelectorAll('.presets .chip[data-url]').forEach(b => {
   b.onclick = () => {
     document.querySelectorAll('.presets .chip').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
