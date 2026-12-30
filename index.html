@@ -1,0 +1,980 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="M3U 플레이어">
+<meta name="theme-color" content="#0c0e13">
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<title>M3U Live Player — IPTV 웹 플레이어</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<style>
+  :root {
+    --bg: #0c0e13;
+    --panel: #141821;
+    --panel-2: #1c2230;
+    --line: rgba(255,255,255,0.08);
+    --text: #f3f5f8;
+    --muted: #9aa3b2;
+    --accent: #3b82f6;
+    --accent-soft: rgba(59,130,246,0.18);
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --radius: 14px;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f6fa;
+    --panel: #ffffff;
+    --panel-2: #eef1f6;
+    --line: rgba(15,23,42,0.10);
+    --text: #0f172a;
+    --muted: #526071;
+    --accent: #2563eb;
+    --accent-soft: rgba(37,99,235,0.12);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .app {
+    display: grid;
+    grid-template-columns: 1fr 370px;
+    grid-template-rows: auto 1fr;
+    height: 100vh;
+    overflow: hidden;
+  }
+  header {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+  }
+  .brand { font-weight: 800; font-size: 16px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: #93c5fd; font-weight: 600; }
+  .url-bar { flex: 1; min-width: 220px; display: flex; gap: 6px; }
+  input[type="text"], input[type="url"], textarea {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 10px;
+    padding: 9px 12px; font-size: 13px; outline: none;
+  }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  .url-bar input { flex: 1; min-width: 0; }
+  button, .btn {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px 12px; font-size: 13px; font-weight: 600;
+    cursor: pointer; white-space: nowrap;
+    transition: transform .1s ease, background .15s ease;
+  }
+  button:hover { background: #262e40; }
+  button:active { transform: scale(.97); }
+  button.primary { background: var(--accent); border-color: transparent; color: #fff; }
+  button.primary:hover { background: #2563eb; }
+  .main {
+    display: flex; flex-direction: column; min-width: 0; overflow-y: auto;
+    padding: 14px 16px; gap: 12px;
+  }
+  .player-wrap {
+    position: relative; width: 100%; max-width: 760px; max-height: 46vh; aspect-ratio: 16 / 9;
+    min-height: 180px;
+    margin: 0 auto;
+    background: #000; border-radius: var(--radius); overflow: hidden;
+    border: 1px solid var(--line);
+  }
+  .player-wrap.size-sm { max-width: 480px; max-height: 30vh; min-height: 180px; }
+  .player-wrap.size-md { max-width: 760px; max-height: 46vh; min-height: 220px; }
+  .player-wrap.size-lg { max-width: 100%; max-height: 70vh; min-height: 260px; }
+  video {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    background: #000; display: block;
+    object-fit: contain;
+  }
+  .overlay {
+    position: absolute; inset: 0;
+    display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    background: rgba(10,12,18,0.82); text-align: center; padding: 20px;
+  }
+  .overlay.show { display: flex; }
+  .now-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 12px 14px; flex-wrap: wrap;
+  }
+  .now-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .now-logo { width: 42px; height: 42px; border-radius: 10px; object-fit: contain; background: #fff; padding: 3px; flex-shrink: 0; }
+  .now-title { font-weight: 700; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .now-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 48vw; }
+  .controls { display: flex; gap: 6px; flex-wrap: wrap; }
+  .presets {
+    display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+  }
+  .presets span { font-size: 12px; color: var(--muted); margin-right: 4px; }
+  .chip {
+    font-size: 12px; padding: 6px 10px; border-radius: 999px;
+    background: var(--panel); border: 1px solid var(--line); color: var(--muted); cursor: pointer;
+  }
+  .chip.active, .chip:hover { background: var(--accent-soft); color: #bfdbfe; border-color: rgba(59,130,246,0.4); }
+  .chip.test-chip { border-color: var(--ok); color: var(--ok); font-weight: 700; }
+  .status-line { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .sidebar {
+    background: var(--panel);
+    border-left: 1px solid var(--line);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .side-top { padding: 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+  .tabs { display: flex; gap: 6px; }
+  .tabs button { flex: 1; padding: 7px 6px; font-size: 12px; }
+  .tabs button.active { background: var(--accent); color: #fff; border-color: transparent; }
+  .cat-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+  .cat-row::-webkit-scrollbar { height: 4px; }
+  .list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .ch {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 10px; cursor: pointer;
+    border: 1px solid transparent;
+  }
+  .ch:hover { background: var(--panel-2); }
+  .ch.active { background: var(--accent-soft); border-color: rgba(59,130,246,0.45); }
+  .ch img { width: 34px; height: 34px; border-radius: 8px; object-fit: contain; background: rgba(255,255,255,0.92); padding: 2px; flex-shrink: 0; }
+  .ch-ph { width: 34px; height: 34px; border-radius: 8px; background: var(--panel-2); display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: var(--muted); flex-shrink: 0; }
+  .ch-meta { flex: 1; min-width: 0; }
+  .ch-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ch-grp { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .star { background: transparent; border: none; padding: 4px 6px; font-size: 16px; color: var(--muted); }
+  .star.on { color: #fbbf24; }
+  .empty { text-align: center; color: var(--muted); font-size: 13px; padding: 28px 14px; line-height: 1.6; }
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+    display: none; align-items: center; justify-content: center; padding: 16px; z-index: 20;
+  }
+  .modal-bg.show { display: flex; }
+  .modal {
+    width: 100%; max-width: 560px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .modal textarea { width: 100%; min-height: 180px; font-family: ui-monospace, monospace; font-size: 12px; }
+  @media (max-width: 900px) {
+    html, body { max-width: 100vw; overflow-x: hidden; }
+    .app {
+      display: flex; flex-direction: column;
+      height: 100dvh; overflow: hidden;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    header {
+      flex-shrink: 0; padding: 8px 10px; gap: 6px;
+      flex-wrap: wrap;
+    }
+    .brand { font-size: 14px; }
+    .url-bar { order: 3; flex: 1 1 100%; min-width: 0; }
+    .url-bar input, #searchInput, textarea { font-size: 16px; padding: 7px 10px; }
+    header > button { padding: 6px 8px; font-size: 12px; }
+    .main {
+      flex: 0 0 auto; overflow: visible;
+      padding: 8px 10px; gap: 6px;
+    }
+    .player-wrap,
+    .player-wrap.size-sm { width: 100%; max-width: 100%; max-height: 28dvh; aspect-ratio: 16 / 9; }
+    .player-wrap.size-md { width: 100%; max-width: 100%; max-height: 36dvh; }
+    .player-wrap.size-lg { width: 100%; max-width: 100%; max-height: 48dvh; }
+    .now-bar { padding: 8px 10px; gap: 6px; border-radius: 12px; }
+    .now-logo { width: 32px; height: 32px; }
+    .now-title { font-size: 13px; }
+    .now-sub { font-size: 11px; max-width: 72vw; }
+    .controls {
+      width: 100%; flex-wrap: nowrap; overflow-x: auto;
+      -webkit-overflow-scrolling: touch; gap: 5px; padding-bottom: 1px;
+    }
+    .controls button { padding: 6px 10px; font-size: 12px; flex-shrink: 0; }
+    .presets {
+      flex-wrap: nowrap; overflow-x: auto;
+      -webkit-overflow-scrolling: touch; gap: 5px; padding-bottom: 2px;
+    }
+    .presets span { display: none; }
+    .presets .chip { flex-shrink: 0; padding: 5px 9px; font-size: 12px; }
+    .status-line { display: none; }
+    .sidebar {
+      flex: 1 1 auto; min-height: 0;
+      border-left: none; border-top: 1px solid var(--line);
+    }
+    .side-top { padding: 8px 10px; gap: 6px; }
+    .tabs button { padding: 6px 4px; font-size: 11px; }
+    .list { padding: 6px 8px calc(8px + env(safe-area-inset-bottom)); -webkit-overflow-scrolling: touch; }
+    .ch { padding: 8px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">📺 M3U Live Player <span class="badge">HLS.js</span></div>
+    <div class="url-bar">
+      <input id="urlInput" type="url" placeholder="https://iptv-org.github.io/iptv/countries/kr.m3u">
+      <button class="primary" id="loadBtn">불러오기</button>
+    </div>
+    <button id="fileBtn">📂 파일</button>
+    <input id="fileInput" type="file" accept=".m3u,.m3u8,.txt" hidden>
+    <button id="pasteBtn">📋 붙여넣기</button>
+    <button id="aesBtn" title="HLS AES-128 키/인증 설정">🔑 AES</button>
+    <button id="exportBtn">⬇ M3U 저장</button>
+    <button id="themeBtn" title="다크/라이트 전환">☀️ 라이트</button>
+  </header>
+
+  <main class="main">
+    <div class="player-wrap size-md" id="playerWrap">
+      <video id="video" controls playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto" autoplay></video>
+      <div class="overlay" id="overlay">
+        <div style="font-size:15px;font-weight:700" id="ovTitle">채널을 선택하세요</div>
+        <div style="font-size:12px;color:var(--muted);max-width:420px;line-height:1.5" id="ovDesc">상단 프리셋이나 M3U URL/파일을 불러온 뒤 오른쪽 목록에서 채널을 눌러 재생하세요.</div>
+        <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;justify-content:center">
+          <button class="primary" id="retryBtn" style="display:none">다시 시도</button>
+          <button id="forceHlsBtn" style="display:none">HLS.js 전환</button>
+          <button id="openVlcBtn" style="display:none">VLC로 열기</button>
+          <button id="openAesFromErrBtn" style="display:none">🔑 AES/프록시</button>
+          <button id="nextBtn" style="display:none">다음 채널 →</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="now-bar">
+      <div class="now-info">
+        <img id="nowLogo" class="now-logo" style="display:none" alt="">
+        <div style="min-width:0">
+          <div class="now-title" id="nowTitle">재생 중인 채널 없음</div>
+          <div class="now-sub" id="nowSub">iptv-org 공개 리스트 · hls.js / Safari 네이티브 HLS 지원</div>
+        </div>
+      </div>
+      <div class="controls">
+        <button id="prevChBtn">← 이전</button>
+        <button id="nextChBtn">다음 →</button>
+        <button id="unmuteBtn" style="display:none;border-color:var(--warn);color:var(--warn)">🔊 소리 켜기</button>
+        <button id="sizeBtn" title="플레이어 화면 크기 조절">📐 중</button>
+        <button id="favNowBtn">☆ 즐겨찾기</button>
+        <button id="pipBtn">PiP</button>
+        <button id="copyUrlBtn">링크 복사</button>
+      </div>
+    </div>
+
+    <div class="presets">
+      <span>GitHub iptv-org 프리셋:</span>
+      <button class="chip test-chip" id="testPlayBtn">▶️ 정상 출력 테스트</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/countries/kr.m3u">🇰🇷 한국</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/countries/jp.m3u">🇯🇵 일본</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/countries/tw.m3u">🇹🇼 대만</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/countries/us.m3u">🇺🇸 미국</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/categories/news.m3u">📰 뉴스</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/categories/music.m3u">🎵 음악</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/categories/sports.m3u">⚽ 스포츠</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/categories/movies.m3u">🎬 영화</button>
+      <button class="chip" data-url="https://iptv-org.github.io/iptv/index.m3u">🌍 전체</button>
+    </div>
+
+    <div class="status-line">
+      <span id="statusText">준비 완료 · 참고: iptv-org/iptv, hls.js</span>
+      <span>단축키: ↑/↓ 채널 · Space 재생/정지 · M 음소거 · F 전체화면</span>
+    </div>
+  </main>
+
+  <aside class="sidebar">
+    <div class="side-top">
+      <div class="tabs">
+        <button class="active" data-tab="all">전체 (<span id="cntAll">0</span>)</button>
+        <button data-tab="kr">🇰🇷 한국 (<span id="cntKr">0</span>)</button>
+        <button data-tab="fav">즐겨찾기 (<span id="cntFav">0</span>)</button>
+        <button data-tab="recent">최근 (<span id="cntRec">0</span>)</button>
+      </div>
+      <div style="display:flex;gap:6px">
+        <input id="searchInput" type="text" placeholder="채널명 · 카테고리 검색..." style="flex:1;min-width:0">
+        <button id="favAllKrBtn" title="한국 채널 모두 즐겨찾기 추가" style="padding:7px 9px;font-size:12px">🇰🇷★</button>
+      </div>
+      <div class="cat-row" id="catRow"></div>
+    </div>
+    <div class="list" id="chList">
+      <div class="empty">위 프리셋(예: 🇰🇷 한국)을 누르거나<br>.m3u URL·파일·텍스트를 불러와 주세요.</div>
+    </div>
+  </aside>
+</div>
+
+<div class="modal-bg" id="pasteModal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>M3U 텍스트 직접 붙여넣기</strong>
+      <button id="closeModalBtn">닫기</button>
+    </div>
+    <textarea id="pasteArea" placeholder="#EXTM3U&#10;#EXTINF:-1 group-title=&quot;Demo&quot;,Sample Stream&#10;https://example.com/stream.m3u8"></textarea>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button id="loadSampleBtn">샘플 넣기</button>
+      <button class="primary" id="parsePasteBtn">파싱 및 적용</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="aesModal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>🔑 HLS AES-128 복호화 설정</strong>
+      <button id="closeAesBtn">닫기</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);line-height:1.5">
+      표준 <code>EXT-X-KEY:METHOD=AES-128</code> 스트림은 자동으로 복호화됩니다.<br>
+      수동 키나 인증 헤더가 필요할 때만 아래에 입력하세요. (Widevine·FairPlay DRM은 미지원)
+    </div>
+    <label style="font-size:12px;color:var(--muted)">
+      엔진 선택
+      <select id="aesEngine" style="width:100%;margin-top:4px;background:var(--panel-2);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px">
+        <option value="auto">자동 (권장 · 키 입력 시 HLS.js 전환)</option>
+        <option value="hlsjs">HLS.js 강제 (AES-128 SW/WebCrypto)</option>
+        <option value="native">Safari 네이티브 HLS 우선</option>
+      </select>
+    </label>
+    <label style="font-size:12px;color:var(--muted)">
+      수동 AES-128 키 (HEX 32자 또는 Base64 · 선택)
+      <input id="aesKeyInput" type="text" placeholder="예: 0123456789abcdef0123456789abcdef" style="width:100%;margin-top:4px">
+    </label>
+    <label style="font-size:12px;color:var(--muted)">
+      Authorization / Bearer 헤더 (키 서버 인증용 · 선택)
+      <input id="aesAuthInput" type="text" placeholder="예: Bearer xxxxx" style="width:100%;margin-top:4px">
+    </label>
+    <label style="font-size:12px;color:var(--muted)">
+      CORS 프록시 접두어 (선택 · 예: <code>https://proxy.도메인/?url=</code>)
+      <input id="aesProxyInput" type="url" placeholder="비워두면 직접 연결" style="width:100%;margin-top:4px">
+    </label>
+    <div style="border-top:1px solid var(--line);padding-top:8px;font-size:12px;font-weight:700">
+      🛡️ 공식 EME / DRM 라이선스 설정 (정당한 키·서버 보유 시)
+    </div>
+    <label style="font-size:12px;color:var(--muted)">
+      Widevine 라이선스 URL (Chrome · Android · Edge)
+      <input id="drmWvUrl" type="url" placeholder="https://license.example.com/widevine" style="width:100%;margin-top:4px">
+    </label>
+    <label style="font-size:12px;color:var(--muted)">
+      FairPlay 라이선스 URL (iPhone · macOS Safari)
+      <input id="drmFpUrl" type="url" placeholder="https://license.example.com/fairplay" style="width:100%;margin-top:4px">
+    </label>
+    <label style="font-size:12px;color:var(--muted)">
+      FairPlay 서버 인증서 URL (.cer)
+      <input id="drmFpCert" type="url" placeholder="https://license.example.com/fairplay.cer" style="width:100%;margin-top:4px">
+    </label>
+    <label style="font-size:12px;color:var(--muted)">
+      ClearKey (형식: <code>KID_HEX:KEY_HEX</code> · 표준 W3C EME)
+      <input id="drmClearKey" type="text" placeholder="32자KID:32자KEY" style="width:100%;margin-top:4px">
+    </label>
+    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;cursor:pointer">
+      <input id="aesCreds" type="checkbox"> 쿠키 포함 요청 (withCredentials)
+    </label>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button id="clearAesBtn">초기화</button>
+      <button class="primary" id="saveAesBtn">저장 및 적용</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const _memStore = {};
+function storeGet(k) {
+  try { return localStorage.getItem(k); } catch { return Object.prototype.hasOwnProperty.call(_memStore, k) ? _memStore[k] : null; }
+}
+function storeSet(k, v) {
+  _memStore[k] = v;
+  try { localStorage.setItem(k, v); } catch {}
+}
+function storeDel(k) {
+  delete _memStore[k];
+  try { localStorage.removeItem(k); } catch {}
+}
+window.addEventListener('error', (e) => {
+  const el = document.getElementById('statusText');
+  if (el) el.textContent = '⚠️ 스크립트 오류: ' + (e.message || e.error || 'unknown');
+});
+
+const STORAGE_FAV = 'm3u_player_favs_v1';
+const STORAGE_REC = 'm3u_player_recent_v1';
+const STORAGE_LAST_URL = 'm3u_player_last_url_v1';
+const STORAGE_THEME = 'm3u_player_theme_v1';
+const STORAGE_AES = 'm3u_player_aes_v1';
+
+function loadAesCfg() {
+  try { return JSON.parse(storeGet(STORAGE_AES) || '{}'); } catch { return {}; }
+}
+function parseCustomKeyBytes(raw) {
+  const s = (raw || '').trim().replace(/^0x/i, '').replace(/\s+/g, '');
+  if (!s) return null;
+  if (/^[0-9a-fA-F]{32}$/.test(s)) {
+    const out = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+    return out.buffer;
+  }
+  try {
+    const bin = atob(s);
+    if (bin.length === 16) {
+      const out = new Uint8Array(16);
+      for (let i = 0; i < 16; i++) out[i] = bin.charCodeAt(i);
+      return out.buffer;
+    }
+  } catch {}
+  return null;
+}
+
+const KR_RE = /(kbs|mbc|sbs|ebs|jtbc|tvn|mbn|ytn|yonhap|연합|아리랑|arirang|korea|korean|한국|서울|부산|대구|광주|대전|인천|제주|채널a|조선|tvchosun|kbs1|kbs2|kbsn|ocn|mnet|aniplus|tooniverse|spotv|spo|kbo|국회|ktx|\.kr\b|[가-힣])/i;
+function isKoreanChannel(ch) {
+  return KR_RE.test(`${ch.name || ''} ${ch.group || ''} ${ch.id || ''} ${ch.url || ''}`);
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = theme === 'light' ? '#f4f6fa' : '#0c0e13';
+  const btn = document.getElementById('themeBtn');
+  if (btn) btn.textContent = theme === 'light' ? '🌙 다크' : '☀️ 라이트';
+  storeSet(STORAGE_THEME, theme);
+}
+
+let channels = [];
+let filtered = [];
+let current = null;
+let currentTab = 'all';
+let currentCat = 'ALL';
+let hls = null;
+let renderLimit = 250;
+
+const favs = new Set((() => { try { return JSON.parse(storeGet(STORAGE_FAV) || '[]'); } catch { return []; } })());
+let recents = (() => { try { return JSON.parse(storeGet(STORAGE_REC) || '[]'); } catch { return []; } })();
+
+const $ = id => document.getElementById(id);
+const video = $('video');
+
+function setStatus(msg) { $('statusText').textContent = msg; }
+function showOverlay(title, desc, showRetry = false) {
+  $('ovTitle').textContent = title;
+  $('ovDesc').textContent = desc;
+  ['retryBtn', 'forceHlsBtn', 'openVlcBtn', 'openAesFromErrBtn', 'nextBtn'].forEach(id => {
+    const el = $(id);
+    if (el) el.style.display = showRetry ? '' : 'none';
+  });
+  $('overlay').classList.add('show');
+}
+function hideOverlay() { $('overlay').classList.remove('show'); }
+
+function parseM3U(text) {
+  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const out = [];
+  let meta = null;
+  for (let raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF')) {
+      const attrs = {};
+      const re = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+      let m;
+      while ((m = re.exec(line)) !== null) attrs[m[1].toLowerCase()] = m[2];
+      const comma = line.lastIndexOf(',');
+      const name = comma >= 0 ? line.slice(comma + 1).trim() : (attrs['tvg-name'] || 'Untitled');
+      meta = {
+        id: attrs['tvg-id'] || '',
+        name: name || attrs['tvg-name'] || 'Untitled',
+        logo: attrs['tvg-logo'] || '',
+        group: attrs['group-title'] || '기타',
+        url: ''
+      };
+    } else if (!line.startsWith('#')) {
+      if (meta) {
+        meta.url = line;
+        out.push(meta);
+        meta = null;
+      } else if (/^https?:\/\//i.test(line)) {
+        out.push({ id: '', name: line.split('/').pop() || 'Stream', logo: '', group: '기타', url: line });
+      }
+    }
+  }
+  return out;
+}
+
+function updateCounts() {
+  $('cntAll').textContent = channels.length;
+  $('cntKr').textContent = channels.filter(isKoreanChannel).length;
+  $('cntFav').textContent = channels.filter(c => favs.has(c.url)).length;
+  $('cntRec').textContent = recents.length;
+}
+
+function buildCategories() {
+  const counts = {};
+  channels.forEach(c => { counts[c.group] = (counts[c.group] || 0) + 1; });
+  const cats = Object.entries(counts).sort((a,b) => b[1] - a[1]).slice(0, 24);
+  const row = $('catRow');
+  row.innerHTML = '';
+  const mk = (label, val) => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (currentCat === val ? ' active' : '');
+    b.textContent = label;
+    b.onclick = () => { currentCat = val; buildCategories(); applyFilter(); };
+    row.appendChild(b);
+  };
+  mk('전체', 'ALL');
+  cats.forEach(([k, v]) => mk(`${k} (${v})`, k));
+}
+
+function applyFilter() {
+  const q = $('searchInput').value.trim().toLowerCase();
+  let base = channels;
+  if (currentTab === 'kr') base = channels.filter(isKoreanChannel);
+  if (currentTab === 'fav') base = channels.filter(c => favs.has(c.url));
+  if (currentTab === 'recent') {
+    base = recents.map(u => channels.find(c => c.url === u) || { name: u.split('/').pop() || u, group: '최근 재생', logo: '', url: u });
+  }
+  filtered = base.filter(c => {
+    if (currentCat !== 'ALL' && c.group !== currentCat) return false;
+    if (!q) return true;
+    return c.name.toLowerCase().includes(q) || c.group.toLowerCase().includes(q) || c.url.toLowerCase().includes(q);
+  });
+  renderList();
+}
+
+function renderList() {
+  const el = $('chList');
+  el.innerHTML = '';
+  if (!filtered.length) {
+    el.innerHTML = '<div class="empty">조건에 맞는 채널이 없습니다.</div>';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  filtered.slice(0, renderLimit).forEach(ch => {
+    const row = document.createElement('div');
+    row.className = 'ch' + (current && current.url === ch.url ? ' active' : '');
+    if (ch.logo) {
+      const img = document.createElement('img');
+      img.src = ch.logo; img.loading = 'lazy';
+      img.onerror = () => { img.replaceWith(makePh(ch.name)); };
+      row.appendChild(img);
+    } else {
+      row.appendChild(makePh(ch.name));
+    }
+    const meta = document.createElement('div'); meta.className = 'ch-meta';
+    const n = document.createElement('div'); n.className = 'ch-name'; n.textContent = ch.name;
+    const g = document.createElement('div'); g.className = 'ch-grp'; g.textContent = ch.group;
+    meta.append(n, g);
+    const star = document.createElement('button');
+    star.className = 'star' + (favs.has(ch.url) ? ' on' : '');
+    star.textContent = favs.has(ch.url) ? '★' : '☆';
+    star.onclick = e => { e.stopPropagation(); toggleFav(ch.url); };
+    row.append(meta, star);
+    row.onclick = () => playChannel(ch);
+    frag.appendChild(row);
+  });
+  if (filtered.length > renderLimit) {
+    const more = document.createElement('button');
+    more.textContent = `더 보기 (+${filtered.length - renderLimit}개 남음)`;
+    more.onclick = () => { renderLimit += 250; renderList(); };
+    frag.appendChild(more);
+  }
+  el.appendChild(frag);
+}
+
+function makePh(name) {
+  const d = document.createElement('div');
+  d.className = 'ch-ph';
+  d.textContent = (name || '?').trim().charAt(0).toUpperCase();
+  return d;
+}
+
+function toggleFav(url) {
+  if (favs.has(url)) favs.delete(url); else favs.add(url);
+  storeSet(STORAGE_FAV, JSON.stringify([...favs]));
+  updateCounts();
+  updateFavNowBtn();
+  renderList();
+}
+
+function updateFavNowBtn() {
+  if (!current) { $('favNowBtn').textContent = '☆ 즐겨찾기'; return; }
+  $('favNowBtn').textContent = favs.has(current.url) ? '★ 즐겨찾기됨' : '☆ 즐겨찾기';
+}
+
+let triedFallback = false;
+
+function playChannel(ch, overrideEngine = null) {
+  current = ch;
+  if (!overrideEngine) triedFallback = false;
+  hideOverlay();
+  $('nowTitle').textContent = ch.name;
+  $('nowSub').textContent = `${ch.group} · ${ch.url}`;
+  const logo = $('nowLogo');
+  if (ch.logo) { logo.src = ch.logo; logo.style.display = ''; logo.onerror = () => logo.style.display = 'none'; }
+  else { logo.style.display = 'none'; }
+  updateFavNowBtn();
+
+  recents = [ch.url, ...recents.filter(u => u !== ch.url)].slice(0, 30);
+  storeSet(STORAGE_REC, JSON.stringify(recents));
+  updateCounts();
+  renderList();
+
+  if (hls) { hls.destroy(); hls = null; }
+  const aesCfg = loadAesCfg();
+  const proxyPrefix = (aesCfg.proxy || '').trim();
+  const rawUrl = ch.url;
+  const url = proxyPrefix ? proxyPrefix + encodeURIComponent(rawUrl) : rawUrl;
+  setStatus(`연결 중: ${ch.name}`);
+
+  if (location.protocol === 'https:' && rawUrl.startsWith('http://') && !proxyPrefix) {
+    showOverlay('HTTP 스트림 보안 차단', 'HTTPS 페이지에서는 http:// 스트림이 차단됩니다. 🔑 AES/프록시 설정에 프록시를 넣거나 VLC로 열어 주세요.', true);
+    return;
+  }
+
+  const hasCustomKey = !!parseCustomKeyBytes(aesCfg.key);
+  const drmSystems = {};
+  if (aesCfg.wvUrl) drmSystems['com.widevine.alpha'] = { licenseUrl: aesCfg.wvUrl };
+  if (aesCfg.fpUrl) {
+    drmSystems['com.apple.fps'] = { licenseUrl: aesCfg.fpUrl };
+    if (aesCfg.fpCert) drmSystems['com.apple.fps'].serverCertificateUrl = aesCfg.fpCert;
+  }
+  const hasDrm = Object.keys(drmSystems).length > 0 || !!(aesCfg.clearKey && aesCfg.clearKey.includes(':'));
+  const forceHlsJs = overrideEngine === 'hlsjs' || aesCfg.engine === 'hlsjs' || hasCustomKey || hasDrm || !!aesCfg.auth || !!aesCfg.creds || !!proxyPrefix;
+  const isSafariNative = !forceHlsJs && (aesCfg.engine === 'native' || (/^((?!chrome|android).)*safari/i.test(navigator.userAgent))) && video.canPlayType('application/vnd.apple.mpegurl');
+
+  if (isSafariNative) {
+    video.src = url;
+    video.load();
+    safePlay(`⚡ Safari 네이티브 재생 중: ${ch.name}`);
+  } else if (window.Hls && Hls.isSupported() && (/\.m3u8(\?|$)/i.test(rawUrl) || forceHlsJs)) {
+    const customKeyBuf = parseCustomKeyBytes(aesCfg.key);
+    const BaseLoader = Hls.DefaultConfig.loader;
+    class AesKeyLoader extends BaseLoader {
+      load(context, config, callbacks) {
+        if (customKeyBuf && context.type === 'key') {
+          callbacks.onSuccess({ url: context.url, data: customKeyBuf.slice(0) }, { trequest: performance.now(), tfirst: performance.now(), tload: performance.now(), loaded: 16, total: 16 }, context);
+          return;
+        }
+        if (proxyPrefix && context.url && !context.url.startsWith(proxyPrefix)) {
+          context.url = proxyPrefix + encodeURIComponent(context.url);
+        }
+        super.load(context, config, callbacks);
+      }
+    }
+    hls = new Hls({
+      enableWorker: true,
+      enableSoftwareAES: true,
+      emeEnabled: hasDrm,
+      drmSystems: Object.keys(drmSystems).length ? drmSystems : undefined,
+      licenseXhrSetup: (xhr) => {
+        if (aesCfg.creds) xhr.withCredentials = true;
+        if (aesCfg.auth) xhr.setRequestHeader('Authorization', aesCfg.auth);
+      },
+      lowLatencyMode: false,
+      preferManagedMediaSource: false,
+      manifestLoadingMaxRetry: 3,
+      levelLoadingMaxRetry: 3,
+      fragLoadingMaxRetry: 4,
+      keyLoadingMaxRetry: 3,
+      maxBufferLength: 20,
+      maxMaxBufferLength: 40,
+      backBufferLength: 30,
+      loader: (customKeyBuf || proxyPrefix) ? AesKeyLoader : BaseLoader,
+      xhrSetup: (xhr) => {
+        if (aesCfg.creds) xhr.withCredentials = true;
+        if (aesCfg.auth) xhr.setRequestHeader('Authorization', aesCfg.auth);
+      }
+    });
+    let aesDetected = false;
+    hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
+      const hasEnc = data?.details?.fragments?.some(f => f.decryptdata && f.decryptdata.method && f.decryptdata.method !== 'NONE');
+      if (hasEnc && !aesDetected) {
+        aesDetected = true;
+        setStatus(`🔐 AES-128 복호화 재생 중: ${ch.name}${customKeyBuf ? ' (수동 키)' : ''}`);
+      }
+    });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      safePlay(`⚡ HW/HLS.js 재생 중${customKeyBuf ? ' · 🔐 수동 키' : ''}: ${ch.name}`);
+    });
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (!data.fatal) return;
+      const d = data.details || data.type;
+      let reason = `오류: ${d}`;
+      if (d === 'keyLoadError' || d === 'keyLoadTimeOut') {
+        reason += ' — 암호화 키(.key) CORS 차단·인증 만료·접근 제한입니다. [🔑 AES/프록시] 또는 [VLC로 열기]를 사용해 주세요.';
+      } else if (d === 'fragDecryptError') {
+        reason += ' — AES-128 키 불일치 또는 손상된 키입니다. 키(HEX 32자/Base64)를 다시 확인해 주세요.';
+      } else if (d === 'manifestLoadError' || d === 'manifestLoadTimeOut') {
+        reason += ' — CORS 차단·지역 제한·오프라인 채널일 수 있습니다. (file://로 열었다면 Safari 웹 호스팅 또는 VLC 권장)';
+      } else if (data.response && data.response.code) {
+        reason += ` (HTTP ${data.response.code})`;
+      }
+      showOverlay('암호화/스트림 연결 오류', reason, true);
+      setStatus(`오류(${d}): ${ch.name}`);
+    });
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = url;
+    video.play().then(() => setStatus(`⚡ HW 가속 재생 중: ${ch.name}`)).catch(() => {
+      showOverlay('자동 재생 대기 중', '재생 버튼을 누르거나 [VLC로 열기]를 이용해 주세요.', true);
+    });
+  } else {
+    video.src = url;
+    video.play().catch(() => showOverlay('재생 불가', '이 브라우저에서 지원하지 않는 스트림 형식입니다. [VLC로 열기]를 이용해 주세요.', true));
+  }
+}
+
+function safePlay(okMsg) {
+  video.play().then(() => {
+    hideOverlay();
+    $('unmuteBtn').style.display = video.muted ? '' : 'none';
+    setStatus(okMsg);
+  }).catch(() => {
+    // iOS Safari blocks unmuted autoplay: retry muted so video frame appears immediately
+    video.muted = true;
+    $('unmuteBtn').style.display = '';
+    video.play().then(() => {
+      hideOverlay();
+      setStatus(okMsg + ' (음소거 자동재생 · 🔊 소리 켜기 탭)');
+    }).catch(() => {
+      if (!triedFallback && window.Hls && Hls.isSupported() && !hls && current) {
+        triedFallback = true;
+        playChannel(current, 'hlsjs');
+      } else {
+        showOverlay('화면을 탭해 재생해 주세요', 'iOS 자동 재생이 제한되어 있습니다. 재생 버튼 또는 [VLC로 열기]를 눌러 주세요.', true);
+      }
+    });
+  });
+}
+video.addEventListener('playing', () => hideOverlay());
+video.addEventListener('loadeddata', () => hideOverlay());
+video.addEventListener('volumechange', () => {
+  $('unmuteBtn').style.display = video.muted ? '' : 'none';
+});
+$('unmuteBtn').onclick = () => {
+  video.muted = false;
+  video.play().catch(() => {});
+  $('unmuteBtn').style.display = 'none';
+};
+$('testPlayBtn').onclick = () => {
+  playChannel({
+    name: '정상 출력 테스트 (Mux HD)',
+    group: 'TEST',
+    logo: '',
+    id: 'mux-test',
+    url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'
+  });
+};
+
+video.addEventListener('error', () => {
+  if (!current) return;
+  if (!triedFallback && window.Hls && Hls.isSupported() && !hls) {
+    triedFallback = true;
+    setStatus(`네이티브 재생 오류 → HLS.js 자동 재시도 중: ${current.name}`);
+    playChannel(current, 'hlsjs');
+    return;
+  }
+  const codeMap = {
+    1: 'ABORTED (중단됨)',
+    2: 'NETWORK (네트워크/CORS/키 서버 차단)',
+    3: 'DECODE (암호화 키 불일치 또는 코덱 미지원)',
+    4: 'SRC_NOT_SUPPORTED (형식/DRM 미지원 또는 오프라인)'
+  };
+  const code = video.error ? (codeMap[video.error.code] || `코드 ${video.error.code}`) : '알 수 없음';
+  showOverlay('스트림 연결 오류', `원인: ${code} · 암호화 키 CORS/인증 또는 DRM 보호 채널일 수 있습니다. [HLS.js 전환] 또는 [VLC로 열기]를 시도해 보세요.`, true);
+});
+
+async function loadFromUrl(url) {
+  if (!url) return;
+  $('urlInput').value = url;
+  storeSet(STORAGE_LAST_URL, url);
+  setStatus('플레이리스트 불러오는 중...');
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    applyPlaylist(text, url);
+  } catch (e) {
+    showOverlay('플레이리스트 로드 실패', `${e.message} · CORS 차단된 URL이면 파일을 내려받아 📂 파일로 열어 주세요.`);
+    setStatus('로드 실패: ' + e.message);
+  }
+}
+
+function applyPlaylist(text, label) {
+  channels = parseM3U(text);
+  renderLimit = 250;
+  currentCat = 'ALL';
+  updateCounts();
+  buildCategories();
+  applyFilter();
+  setStatus(`${channels.length}개 채널 로드 완료 (${label})`);
+  if (channels.length) hideOverlay();
+  else showOverlay('채널 없음', '유효한 #EXTINF / 스트림 URL을 찾지 못했습니다.');
+}
+
+function stepChannel(dir) {
+  if (!filtered.length) return;
+  const idx = current ? filtered.findIndex(c => c.url === current.url) : -1;
+  const next = filtered[(idx + dir + filtered.length) % filtered.length];
+  playChannel(next);
+}
+
+$('loadBtn').onclick = () => loadFromUrl($('urlInput').value.trim());
+$('urlInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('loadBtn').click(); });
+$('fileBtn').onclick = () => $('fileInput').click();
+$('fileInput').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  applyPlaylist(await f.text(), f.name);
+};
+$('pasteBtn').onclick = () => $('pasteModal').classList.add('show');
+$('closeModalBtn').onclick = () => $('pasteModal').classList.remove('show');
+$('aesBtn').onclick = () => {
+  const c = loadAesCfg();
+  $('aesEngine').value = c.engine || 'auto';
+  $('aesKeyInput').value = c.key || '';
+  $('aesAuthInput').value = c.auth || '';
+  $('aesProxyInput').value = c.proxy || '';
+  $('drmWvUrl').value = c.wvUrl || '';
+  $('drmFpUrl').value = c.fpUrl || '';
+  $('drmFpCert').value = c.fpCert || '';
+  $('drmClearKey').value = c.clearKey || '';
+  $('aesCreds').checked = !!c.creds;
+  $('aesModal').classList.add('show');
+};
+$('closeAesBtn').onclick = () => $('aesModal').classList.remove('show');
+$('clearAesBtn').onclick = () => {
+  storeDel(STORAGE_AES);
+  $('aesEngine').value = 'auto';
+  ['aesKeyInput','aesAuthInput','aesProxyInput','drmWvUrl','drmFpUrl','drmFpCert','drmClearKey'].forEach(id => $(id).value = '');
+  $('aesCreds').checked = false;
+  setStatus('AES-128 / DRM 설정을 초기화했습니다.');
+};
+$('saveAesBtn').onclick = () => {
+  const rawKey = $('aesKeyInput').value.trim();
+  if (rawKey && !parseCustomKeyBytes(rawKey)) {
+    alert('AES-128 키는 HEX 32자(16바이트) 또는 Base64(16바이트) 형식이어야 합니다.');
+    return;
+  }
+  const cfg = {
+    engine: $('aesEngine').value,
+    key: rawKey,
+    auth: $('aesAuthInput').value.trim(),
+    proxy: $('aesProxyInput').value.trim(),
+    wvUrl: $('drmWvUrl').value.trim(),
+    fpUrl: $('drmFpUrl').value.trim(),
+    fpCert: $('drmFpCert').value.trim(),
+    clearKey: $('drmClearKey').value.trim(),
+    creds: $('aesCreds').checked
+  };
+  storeSet(STORAGE_AES, JSON.stringify(cfg));
+  $('aesModal').classList.remove('show');
+  setStatus('AES-128 / DRM 설정 저장 완료');
+  if (current) playChannel(current);
+};
+$('forceHlsBtn').onclick = () => { if (current) playChannel(current, 'hlsjs'); };
+$('openAesFromErrBtn').onclick = () => $('aesBtn').click();
+$('openVlcBtn').onclick = () => {
+  if (!current) return;
+  window.location.href = 'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(current.url);
+};
+$('loadSampleBtn').onclick = () => {
+  $('pasteArea').value = `#EXTM3U
+#EXTINF:-1 group-title="테스트 (무료)",Mux Big Buck Bunny (HLS)
+https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8
+#EXTINF:-1 group-title="테스트 (무료)",Apple BipBop (HLS)
+https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8`;
+};
+$('parsePasteBtn').onclick = () => {
+  const t = $('pasteArea').value.trim();
+  if (!t) return;
+  applyPlaylist(t, '직접 붙여넣기');
+  $('pasteModal').classList.remove('show');
+};
+$('exportBtn').onclick = () => {
+  const src = currentTab === 'fav' ? filtered : channels;
+  if (!src.length) return alert('내보낼 채널이 없습니다.');
+  const lines = ['#EXTM3U'];
+  src.forEach(c => {
+    lines.push(`#EXTINF:-1 tvg-id="${c.id}" tvg-logo="${c.logo}" group-title="${c.group}",${c.name}`);
+    lines.push(c.url);
+  });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'audio/x-mpegurl' }));
+  a.download = currentTab === 'fav' ? 'favorites.m3u' : 'playlist.m3u';
+  a.click();
+};
+$('prevChBtn').onclick = () => stepChannel(-1);
+$('nextChBtn').onclick = () => stepChannel(1);
+$('nextBtn').onclick = () => stepChannel(1);
+$('retryBtn').onclick = () => { if (current) playChannel(current); };
+$('favNowBtn').onclick = () => { if (current) toggleFav(current.url); };
+$('pipBtn').onclick = () => { if (document.pictureInPictureElement) document.exitPictureInPicture(); else video.requestPictureInPicture?.().catch(() => {}); };
+$('copyUrlBtn').onclick = () => { if (current) navigator.clipboard?.writeText(current.url).then(() => setStatus('스트림 URL 복사 완료')); };
+
+document.querySelectorAll('.presets .chip').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.presets .chip').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    loadFromUrl(b.dataset.url);
+  };
+});
+document.querySelectorAll('.tabs button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.tabs button').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    currentTab = b.dataset.tab;
+    renderLimit = 250;
+    applyFilter();
+  };
+});
+let timer;
+$('searchInput').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { renderLimit = 250; applyFilter(); }, 180); };
+window.addEventListener('keydown', e => {
+  if (['INPUT','TEXTAREA'].includes(document.activeElement.tagName)) return;
+  if (e.key === 'ArrowDown') { e.preventDefault(); stepChannel(1); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); stepChannel(-1); }
+  if (e.key === 'm' || e.key === 'M') video.muted = !video.muted;
+  if (e.key === 'f' || e.key === 'F') video.requestFullscreen?.().catch(() => {});
+});
+
+$('themeBtn').onclick = () => {
+  applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+};
+$('favAllKrBtn').onclick = () => {
+  const kr = channels.filter(isKoreanChannel);
+  if (!kr.length) { setStatus('현재 목록에 한국 채널이 없습니다.'); return; }
+  let added = 0;
+  kr.forEach(c => { if (!favs.has(c.url)) { favs.add(c.url); added++; } });
+  storeSet(STORAGE_FAV, JSON.stringify([...favs]));
+  updateCounts(); updateFavNowBtn(); renderList();
+  setStatus(`한국 채널 ${added}개를 즐겨찾기에 추가했습니다 (총 ${favs.size}개).`);
+};
+
+const SIZES = [['sm', '📐 소'], ['md', '📐 중'], ['lg', '📐 대']];
+const STORAGE_SIZE = 'm3u_player_size_v1';
+function applySize(sz) {
+  const wrap = $('playerWrap');
+  wrap.classList.remove('size-sm', 'size-md', 'size-lg');
+  wrap.classList.add('size-' + sz);
+  const found = SIZES.find(x => x[0] === sz) || SIZES[1];
+  $('sizeBtn').textContent = found[1];
+  storeSet(STORAGE_SIZE, sz);
+}
+$('sizeBtn').onclick = () => {
+  const cur = storeGet(STORAGE_SIZE) || 'md';
+  const idx = (SIZES.findIndex(x => x[0] === cur) + 1) % SIZES.length;
+  applySize(SIZES[idx][0]);
+};
+applySize(storeGet(STORAGE_SIZE) || 'sm');
+
+applyTheme(storeGet(STORAGE_THEME) || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
+updateCounts();
+showOverlay('한국 채널 불러오는 중...', 'iptv-org 한국 채널(kr.m3u)을 자동으로 불러옵니다.');
+const lastUrl = storeGet(STORAGE_LAST_URL) || 'https://iptv-org.github.io/iptv/countries/kr.m3u';
+$('urlInput').value = lastUrl;
+loadFromUrl(lastUrl);
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>
