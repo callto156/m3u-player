@@ -217,7 +217,7 @@
 <body>
 <div class="app">
   <header>
-    <div class="brand">📺 M3U Live Player <span class="badge">v13</span></div>
+    <div class="brand">📺 M3U Live Player <span class="badge">v14</span></div>
     <div class="url-bar">
       <input id="urlInput" type="url" placeholder="https://iptv-org.github.io/iptv/countries/kr.m3u">
       <button class="primary" id="loadBtn">불러오기</button>
@@ -414,7 +414,24 @@ const STORAGE_THEME = 'm3u_player_theme_v1';
 const STORAGE_AES = 'm3u_player_aes_v1';
 
 function loadAesCfg() {
-  try { return JSON.parse(storeGet(STORAGE_AES) || '{}'); } catch { return {}; }
+  try {
+    const v = JSON.parse(storeGet(STORAGE_AES) || '{}');
+    return v && typeof v === 'object' ? v : {};
+  } catch { return {}; }
+}
+/* ?proxy=<encoded> 주소로 프록시 접두어를 미리 채운다 (기존 key/auth/drm 설정은 유지) */
+function applyProxyQueryParam() {
+  let raw = '';
+  try { raw = (new URLSearchParams(location.search).get('proxy') || '').trim(); } catch { return; }
+  if (!raw) return;
+  let valid = false;
+  try { const u = new URL(raw); valid = u.protocol === 'https:' || u.protocol === 'http:'; } catch { valid = false; }
+  if (!valid) { setStatus('proxy 주소가 http(s) URL이 아니어서 무시했습니다.'); return; }
+  const cfg = loadAesCfg();
+  if (cfg.proxy === raw) return;
+  cfg.proxy = raw;
+  storeSet(STORAGE_AES, JSON.stringify(cfg));
+  setStatus('주소의 proxy 설정을 저장했습니다.');
 }
 function parseCustomKeyBytes(raw) {
   const s = (raw || '').trim().replace(/^0x/i, '').replace(/\s+/g, '');
@@ -461,12 +478,21 @@ let renderLimit = 250;
 const favs = new Map((() => { try { return JSON.parse(storeGet(STORAGE_FAV) || '[]'); } catch { return []; } })()
   .map(f => typeof f === 'string' ? [f, null] : [f.url, f]));
 function favInfo(url) {
-  const c = channels.find(x => x.url === url) || (current && current.url === url ? current : null);
-  return c ? { name: c.name, group: c.group, logo: c.logo || '', id: c.id || '', url } : (favs.get(url) || null);
+  const c = (channels || []).find(x => x.url === url)
+    || (current && current.url === url ? current : null)
+    || (filtered || []).find(x => x.url === url)
+    || null;
+  if (c) {
+    const grp = c.group === '최근 재생' ? '즐겨찾기' : (c.group || '즐겨찾기');
+    return { name: c.name || url, group: grp, logo: c.logo || '', id: c.id || '', url };
+  }
+  const old = favs.get(url);
+  if (old) return old;
+  return { name: url.split(/[?#]/)[0].split('/').filter(Boolean).pop() || url, group: '즐겨찾기', logo: '', id: '', url };
 }
 function saveFavs() { storeSet(STORAGE_FAV, JSON.stringify([...favs].map(([u, v]) => v || u))); }
 function favChannels() {
-  return [...favs.keys()].map(u => favInfo(u) || { name: u.split('/').pop() || u, group: '즐겨찾기', logo: '', id: '', url: u });
+  return [...favs.keys()].map(u => favInfo(u));
 }
 let recents = (() => { try { return JSON.parse(storeGet(STORAGE_REC) || '[]'); } catch { return []; } })();
 
@@ -490,23 +516,52 @@ function resolveUrl(ref, base) {
   try { return new URL(ref, base).href; } catch { return ref; }
 }
 
+/* 프록시 접두어가 ?url= / &url= 쿼리 방식인지 (경로형 프록시에는 ref/ua를 덧붙이지 않는다) */
+function isQueryProxyPrefix(prefix) {
+  return /[?&]url=$/i.test(prefix || '');
+}
+function isAlreadyProxied(url, prefix) {
+  if (!prefix || !url) return false;
+  if (url.startsWith(prefix)) return true;
+  try {
+    const u = new URL(url);
+    const p = new URL(prefix);
+    return u.origin === p.origin && u.pathname === p.pathname && u.searchParams.has('url');
+  } catch { return false; }
+}
+function buildProxyUrl(target, prefix, ch) {
+  if (!prefix) return target;
+  if (isAlreadyProxied(target, prefix)) return target;
+  let out = prefix + encodeURIComponent(target);
+  if (ch && isQueryProxyPrefix(prefix)) {
+    if (ch.ref) out += '&ref=' + encodeURIComponent(ch.ref);
+    if (ch.ua) out += '&ua=' + encodeURIComponent(ch.ua);
+  }
+  return out;
+}
+
 function parseM3U(text, base) {
   const lines = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const out = [];
   let meta = null;
+  let optRef = '', optUa = '';
   for (let raw of lines) {
     const line = raw.trim();
     if (!line) continue;
     if (line.startsWith('#EXTINF')) {
       const attrs = {};
-      const re = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+      const re = /([a-zA-Z0-9_-]+)="((?:\\.|[^"\\])*)"/g;
       let m;
-      while ((m = re.exec(line)) !== null) attrs[m[1].toLowerCase()] = m[2];
+      while ((m = re.exec(line)) !== null) attrs[m[1].toLowerCase()] = m[2].replace(/\\(.)/g, '$1');
       let comma = -1;
       for (let i = 0, quoted = false; i < line.length; i++) {
-        if (line[i] === '"') quoted = !quoted;
-        else if (line[i] === ',' && !quoted) { comma = i; break; }
+        const c = line[i];
+        if (quoted && c === '\\') { i++; continue; }
+        if (c === '"') quoted = !quoted;
+        else if (c === ',' && !quoted) { comma = i; break; }
       }
+      /* 따옴표가 닫히지 않은 줄도 이름을 얻도록 마지막 쉼표로 대체 */
+      if (comma === -1) comma = line.lastIndexOf(',');
       const name = comma >= 0 ? line.slice(comma + 1).trim() : (attrs['tvg-name'] || 'Untitled');
       meta = {
         id: attrs['tvg-id'] || '',
@@ -515,13 +570,33 @@ function parseM3U(text, base) {
         group: attrs['group-title'] || '기타',
         url: ''
       };
+      if (optRef) meta.ref = optRef;
+      if (optUa) meta.ua = optUa;
+      optRef = ''; optUa = '';
+    } else if (line.startsWith('#EXTVLCOPT:')) {
+      const body = line.slice('#EXTVLCOPT:'.length);
+      const eq = body.indexOf('=');
+      if (eq > 0) {
+        const key = body.slice(0, eq).trim().toLowerCase();
+        const val = body.slice(eq + 1).trim();
+        const isRef = key === 'http-referrer' || key === 'http-referer';
+        if (isRef) { if (meta) meta.ref = val; else optRef = val; }
+        else if (key === 'http-user-agent') { if (meta) meta.ua = val; else optUa = val; }
+      }
     } else if (!line.startsWith('#')) {
       if (meta) {
         meta.url = resolveUrl(line, base);
         out.push(meta);
         meta = null;
-      } else if (/^https?:\/\//i.test(line)) {
-        out.push({ id: '', name: line.split('/').pop() || 'Stream', logo: '', group: '기타', url: line });
+      } else {
+        const resolved = resolveUrl(line, base);
+        if (/^https?:\/\//i.test(resolved) && !/\s/.test(line)) {
+          const ch = { id: '', name: resolved.split(/[?#]/)[0].split('/').filter(Boolean).pop() || 'Stream', logo: '', group: '기타', url: resolved };
+          if (optRef) ch.ref = optRef;
+          if (optUa) ch.ua = optUa;
+          out.push(ch);
+        }
+        optRef = ''; optUa = '';
       }
     }
   }
@@ -579,7 +654,7 @@ function applyFilter() {
   if (currentTab === 'kr') base = channels.filter(isKoreanChannel);
   if (currentTab === 'fav') base = favChannels();
   if (currentTab === 'recent') {
-    base = recents.map(u => channels.find(c => c.url === u) || { name: u.split('/').pop() || u, group: '최근 재생', logo: '', url: u });
+    base = recents.map(u => channels.find(c => c.url === u) || favs.get(u) || { name: u.split(/[?#]/)[0].split('/').filter(Boolean).pop() || u, group: '최근 재생', logo: '', id: '', url: u });
   }
   filtered = base.filter(c => {
     if (currentCat !== 'ALL' && c.group !== currentCat) return false;
@@ -674,7 +749,7 @@ function playChannel(ch, overrideEngine = null) {
   const aesCfg = loadAesCfg();
   const proxyPrefix = (aesCfg.proxy || '').trim();
   const rawUrl = ch.url;
-  const url = proxyPrefix ? proxyPrefix + encodeURIComponent(rawUrl) : rawUrl;
+  const url = proxyPrefix ? buildProxyUrl(rawUrl, proxyPrefix, ch) : rawUrl;
   setStatus(`연결 중: ${ch.name}`);
 
   if (!/^https?:\/\//i.test(rawUrl)) {
@@ -713,8 +788,8 @@ function playChannel(ch, overrideEngine = null) {
           callbacks.onSuccess({ url: context.url, data: customKeyBuf.slice(0) }, { trequest: performance.now(), tfirst: performance.now(), tload: performance.now(), loaded: 16, total: 16 }, context);
           return;
         }
-        if (proxyPrefix && context.url && !context.url.startsWith(proxyPrefix)) {
-          context.url = proxyPrefix + encodeURIComponent(context.url);
+        if (proxyPrefix && context.url) {
+          context.url = buildProxyUrl(context.url, proxyPrefix, ch);
         }
         super.load(context, config, callbacks);
       }
@@ -869,14 +944,35 @@ async function putList(item) {
 }
 async function removeList(id) {
   memLists = memLists.filter(x => x.id !== id);
-  await dbRun('readwrite', s => s.delete(id));
+  try { await dbRun('readwrite', s => s.delete(id)); }
+  catch { setStatus('목록 삭제를 저장 공간에 반영하지 못했습니다.'); }
   if (storeGet(STORAGE_LAST_LIST) === id) storeDel(STORAGE_LAST_LIST);
+}
+function newListId() {
+  try {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch {}
+  return 'l' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
 }
 /* 주소 목록은 주소만, 파일·붙여넣기는 내용을 보관한다 */
 async function saveSource(src) {
   const lists = await allLists();
-  const same = lists.find(x => src.url ? x.url === src.url : x.name === src.name && !x.url);
-  const item = { id: same ? same.id : 'l' + Date.now(), ...src, name: same ? same.name : src.name };
+  let same = null;
+  let name = src.name;
+  if (src.url) {
+    same = lists.find(x => x.url === src.url);
+  } else {
+    same = lists.find(x => !x.url && x.id !== SINGLE_ID && x.text === src.text);
+    if (!same && lists.some(x => !x.url && x.name === name)) {
+      /* 이름이 같아도 내용이 다르면 덮어쓰지 않고 "이름 (2)"처럼 새로 보관 */
+      const base = String(name || '목록').replace(/\s+\(\d+\)$/, '');
+      const taken = new Set(lists.map(x => x.name));
+      let n = 2;
+      while (taken.has(`${base} (${n})`)) n++;
+      name = `${base} (${n})`;
+    }
+  }
+  const item = same ? { ...src, id: same.id, name: same.name } : { ...src, id: newListId(), name };
   if (await putList(item)) storeSet(STORAGE_LAST_LIST, item.id);
 }
 function showList(text, label, base) {
@@ -886,7 +982,11 @@ function showList(text, label, base) {
   applyPlaylist(text, label, base);
 }
 function singleText(chs) {
-  return ['#EXTM3U', ...chs.map(c => `#EXTINF:-1 group-title="내 방송",${c.name}\n${c.url}`)].join('\n');
+  return ['#EXTM3U', ...chs.map(c => {
+    const nm = String(c.name || '').replace(/[\r\n]+/g, ' ').trim() || '방송';
+    const url = String(c.url || '').replace(/[\r\n]+/g, '').trim();
+    return `#EXTINF:-1 group-title="내 방송",${nm}\n${url}`;
+  })].join('\n');
 }
 /* 방송 주소 하나 등록: '내 방송' 목록에 쌓는다 */
 async function addSingle(url) {
@@ -915,7 +1015,10 @@ async function loadFromUrl(url, save = true) {
   if (/\.(mp4|m4v|mov|mp3|m4a)(\?|$)/i.test(url)) return addSingle(url);
   setStatus('플레이리스트 불러오는 중...');
   try {
-    const res = await fetch(url);
+    const aesCfg = loadAesCfg();
+    const proxyPrefix = (aesCfg.proxy || '').trim();
+    const fetchUrl = proxyPrefix ? buildProxyUrl(url, proxyPrefix, null) : url;
+    const res = await fetch(fetchUrl);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const type = res.headers.get('content-type') || '';
     if (/^(video|audio)\//i.test(type) && !/mpegurl/i.test(type)) {
@@ -927,9 +1030,9 @@ async function loadFromUrl(url, save = true) {
     if (seq !== loadSeq) return;
     if (/#EXT-X-(TARGETDURATION|STREAM-INF|MEDIA-SEQUENCE)/.test(text)) return addSingle(url);
     storeSet(STORAGE_LAST_URL, url);
-    showList(text, url, res.url || url);
+    /* 프록시로 받은 경우 res.url은 프록시 주소이므로 상대 주소 기준은 원래 목록 URL을 쓴다 */
+    showList(text, url, proxyPrefix ? url : (res.url || url));
     if (save && channels.length) await saveSource({ name: url.split(/[?#]/)[0].split('/').pop() || url, url });
-    else if (!save) storeDel(STORAGE_LAST_LIST);
   } catch (e) {
     if (seq !== loadSeq) return;
     /* 읽기가 막힌 방송 주소는 그대로 등록해 재생을 시도 */
@@ -941,7 +1044,8 @@ async function loadFromUrl(url, save = true) {
 
 async function openSaved(item) {
   storeSet(STORAGE_LAST_LIST, item.id);
-  if (item.url) return loadFromUrl(item.url);
+  /* 이미 보관된 주소 목록은 IndexedDB를 다시 쓰지 않는다 */
+  if (item.url) return loadFromUrl(item.url, false);
   loadSeq++;
   showList(item.text, item.name);
 }
@@ -951,20 +1055,68 @@ async function renderSaved() {
   box.innerHTML = lists.length ? '' : '<div class="empty">저장한 목록이 없습니다.<br>파일·붙여넣기·주소로 불러오면 여기에 보관됩니다.</div>';
   lists.forEach(item => {
     const row = document.createElement('div');
-    row.style.cssText = 'display:flex;gap:6px';
-    const mk = (label, fn) => {
-      const b = document.createElement('button');
-      b.textContent = label; b.onclick = fn; row.appendChild(b); return b;
+    row.style.cssText = 'display:flex;gap:6px;align-items:center';
+    const showMain = () => {
+      row.innerHTML = '';
+      const open = document.createElement('button');
+      open.textContent = item.name;
+      open.title = item.name;
+      open.style.cssText = 'flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      open.onclick = () => { $('listsModal').classList.remove('show'); openSaved(item); };
+      const ren = document.createElement('button');
+      ren.textContent = '이름';
+      ren.onclick = showRename;
+      const del = document.createElement('button');
+      del.textContent = '삭제';
+      del.onclick = showDelete;
+      row.append(open, ren, del);
     };
-    const open = mk(item.name, () => { $('listsModal').classList.remove('show'); openSaved(item); });
-    open.style.cssText = 'flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis';
-    mk('이름', async () => {
-      const name = (prompt('목록 이름', item.name) || '').trim();
-      if (name) { await putList({ ...item, name }); renderSaved(); }
-    });
-    mk('삭제', async () => {
-      if (confirm(`"${item.name}" 목록을 삭제할까요?`)) { await removeList(item.id); renderSaved(); }
-    });
+    const showRename = () => {
+      row.innerHTML = '';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = item.name;
+      input.setAttribute('aria-label', '목록 이름');
+      input.style.cssText = 'flex:1;min-width:0';
+      const save = document.createElement('button');
+      save.textContent = '저장';
+      save.className = 'primary';
+      const cancel = document.createElement('button');
+      cancel.textContent = '취소';
+      const finish = async () => {
+        const name = input.value.trim();
+        if (name && name !== item.name) { await putList({ ...item, name }); renderSaved(); }
+        else showMain();
+      };
+      save.onclick = finish;
+      cancel.onclick = showMain;
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); finish(); }
+        else if (e.key === 'Escape') { e.preventDefault(); showMain(); }
+      });
+      row.append(input, save, cancel);
+      input.focus();
+      input.select();
+    };
+    const showDelete = () => {
+      row.innerHTML = '';
+      const ask = document.createElement('button');
+      ask.textContent = '정말 삭제?';
+      ask.style.cssText = 'flex:1;min-width:0;border-color:var(--err);color:var(--err)';
+      const cancel = document.createElement('button');
+      cancel.textContent = '취소';
+      let timer = null;
+      ask.onclick = async () => {
+        if (timer) clearTimeout(timer);
+        await removeList(item.id);
+        renderSaved();
+      };
+      cancel.onclick = () => { if (timer) clearTimeout(timer); showMain(); };
+      /* 확인 없이 두면 몇 초 뒤 원래 버튼으로 돌아간다 */
+      timer = setTimeout(() => { timer = null; if (row.isConnected) showMain(); }, 4000);
+      row.append(ask, cancel);
+    };
+    showMain();
     box.appendChild(row);
   });
 }
@@ -1097,6 +1249,7 @@ document.querySelectorAll('.presets .chip[data-url]').forEach(b => {
   b.onclick = () => {
     document.querySelectorAll('.presets .chip').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
+    storeDel(STORAGE_LAST_LIST);
     loadFromUrl(b.dataset.url, false);
   };
 });
@@ -1151,6 +1304,7 @@ $('sizeBtn').onclick = () => {
 applySize(storeGet(STORAGE_SIZE) || 'sm');
 
 applyTheme(storeGet(STORAGE_THEME) || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
+applyProxyQueryParam();
 updateCounts();
 showOverlay('한국 채널 불러오는 중...', 'iptv-org 한국 채널(kr.m3u)을 자동으로 불러옵니다.');
 (async () => {
@@ -1161,6 +1315,7 @@ showOverlay('한국 채널 불러오는 중...', 'iptv-org 한국 채널(kr.m3u)
   if (item) return openSaved(item);
   const lastUrl = storeGet(STORAGE_LAST_URL) || 'https://iptv-org.github.io/iptv/countries/kr.m3u';
   $('urlInput').value = lastUrl;
+  storeDel(STORAGE_LAST_LIST);
   loadFromUrl(lastUrl, false);
 })();
 
