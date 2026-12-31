@@ -522,6 +522,27 @@ function buildCategories() {
   cats.forEach(([k, v]) => mk(`${k} (${v})`, k));
 }
 
+function isHttpsHls(ch) {
+  return /^https:\/\//i.test(ch.url || '') && /\.m3u8(\?|$)/i.test(ch.url || '');
+}
+function isHttps(ch) {
+  return /^https:\/\//i.test(ch.url || '');
+}
+function protoRank(ch) {
+  const u = (ch.url || '').toLowerCase();
+  if (u.startsWith('https://') && /\.m3u8(\?|$)/.test(u)) return 0;
+  if (u.startsWith('https://')) return 1;
+  if (u.startsWith('http://')) return 2;
+  return 3;
+}
+function protoLabel(ch) {
+  const u = (ch.url || '').toLowerCase();
+  if (u.startsWith('https://') && /\.m3u8(\?|$)/.test(u)) return ' · ✅ HTTPS';
+  if (u.startsWith('https://')) return ' · HTTPS';
+  if (u.startsWith('http://')) return ' · ⚠️ HTTP(VLC)';
+  return ' · 🚫 미지원';
+}
+
 function applyFilter() {
   const q = $('searchInput').value.trim().toLowerCase();
   let base = channels;
@@ -535,6 +556,9 @@ function applyFilter() {
     if (!q) return true;
     return c.name.toLowerCase().includes(q) || c.group.toLowerCase().includes(q) || c.url.toLowerCase().includes(q);
   });
+  if (currentTab !== 'recent') {
+    filtered.sort((a, b) => protoRank(a) - protoRank(b));
+  }
   renderList();
 }
 
@@ -559,7 +583,7 @@ function renderList() {
     }
     const meta = document.createElement('div'); meta.className = 'ch-meta';
     const n = document.createElement('div'); n.className = 'ch-name'; n.textContent = ch.name;
-    const g = document.createElement('div'); g.className = 'ch-grp'; g.textContent = ch.group;
+    const g = document.createElement('div'); g.className = 'ch-grp'; g.textContent = ch.group + protoLabel(ch);
     meta.append(n, g);
     const star = document.createElement('button');
     star.className = 'star' + (favs.has(ch.url) ? ' on' : '');
@@ -623,6 +647,10 @@ function playChannel(ch, overrideEngine = null) {
   const url = proxyPrefix ? proxyPrefix + encodeURIComponent(rawUrl) : rawUrl;
   setStatus(`연결 중: ${ch.name}`);
 
+  if (!/^https?:\/\//i.test(rawUrl)) {
+    showOverlay('미지원 프로토콜', `${rawUrl.split(':')[0].toUpperCase()}:// 스트림은 웹 브라우저에서 재생할 수 없습니다. 목록 위 ✅ HTTPS 채널이나 [VLC로 열기]를 이용해 주세요.`, true);
+    return;
+  }
   if (location.protocol === 'https:' && rawUrl.startsWith('http://') && !proxyPrefix) {
     showOverlay('HTTP 스트림 보안 차단', 'HTTPS 페이지에서는 http:// 스트림이 차단됩니다. 🔑 AES/프록시 설정에 프록시를 넣거나 VLC로 열어 주세요.', true);
     return;
@@ -698,15 +726,18 @@ function playChannel(ch, overrideEngine = null) {
     hls.on(Hls.Events.ERROR, (_, data) => {
       if (!data.fatal) return;
       const d = data.details || data.type;
-      let reason = `오류: ${d}`;
+      const code = data.response && data.response.code;
+      let reason = `오류: ${d}${code ? ` (HTTP ${code})` : ''}`;
       if (d === 'keyLoadError' || d === 'keyLoadTimeOut') {
         reason += ' — 암호화 키(.key) CORS 차단·인증 만료·접근 제한입니다. [🔑 AES/프록시] 또는 [VLC로 열기]를 사용해 주세요.';
       } else if (d === 'fragDecryptError') {
         reason += ' — AES-128 키 불일치 또는 손상된 키입니다. 키(HEX 32자/Base64)를 다시 확인해 주세요.';
+      } else if (code === 403) {
+        reason += ' — 방송사 서버가 Referer/접근을 차단했습니다. 브라우저는 Referer를 위조할 수 없어 [VLC로 열기] 또는 프록시, 혹은 목록 위 ✅ HTTPS 채널을 이용해 주세요.';
+      } else if (code === 404) {
+        reason += ' — 현재 오프라인이거나 주소가 만료된 채널입니다. [다음 채널 →]을 눌러 주세요.';
       } else if (d === 'manifestLoadError' || d === 'manifestLoadTimeOut') {
-        reason += ' — CORS 차단·지역 제한·오프라인 채널일 수 있습니다. (file://로 열었다면 Safari 웹 호스팅 또는 VLC 권장)';
-      } else if (data.response && data.response.code) {
-        reason += ` (HTTP ${data.response.code})`;
+        reason += ' — CORS 차단·지역 제한·오프라인 채널일 수 있습니다. 목록 맨 위 ✅ HTTPS 채널이나 [VLC로 열기]를 권장합니다.';
       }
       showOverlay('암호화/스트림 연결 오류', reason, true);
       setStatus(`오류(${d}): ${ch.name}`);
