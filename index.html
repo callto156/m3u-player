@@ -217,7 +217,7 @@
 <body>
 <div class="app">
   <header>
-    <div class="brand">📺 M3U Live Player <span class="badge">v10</span></div>
+    <div class="brand">📺 M3U Live Player <span class="badge">v11</span></div>
     <div class="url-bar">
       <input id="urlInput" type="url" placeholder="https://iptv-org.github.io/iptv/countries/kr.m3u">
       <button class="primary" id="loadBtn">불러오기</button>
@@ -665,12 +665,15 @@ function playChannel(ch, overrideEngine = null) {
   }
   const hasDrm = Object.keys(drmSystems).length > 0 || !!(aesCfg.clearKey && aesCfg.clearKey.includes(':'));
   const forceHlsJs = overrideEngine === 'hlsjs' || aesCfg.engine === 'hlsjs' || hasCustomKey || hasDrm || !!aesCfg.auth || !!aesCfg.creds || !!proxyPrefix;
-  const isSafariNative = !forceHlsJs && (aesCfg.engine === 'native' || (/^((?!chrome|android).)*safari/i.test(navigator.userAgent))) && video.canPlayType('application/vnd.apple.mpegurl');
+  const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const hasNativeHls = !!video.canPlayType('application/vnd.apple.mpegurl');
+  const isSafariNative = !forceHlsJs && hasNativeHls && (aesCfg.engine === 'native' || isIos || /^((?!chrome|android).)*safari/i.test(navigator.userAgent));
 
   if (isSafariNative) {
+    video.removeAttribute('crossorigin');
     video.src = url;
     video.load();
-    safePlay(`⚡ Safari 네이티브 재생 중: ${ch.name}`);
+    safePlay(`⚡ iOS/Safari 네이티브 재생 중 (CORS 우회): ${ch.name}`);
   } else if (window.Hls && Hls.isSupported() && (/\.m3u8(\?|$)/i.test(rawUrl) || forceHlsJs)) {
     const customKeyBuf = parseCustomKeyBytes(aesCfg.key);
     const BaseLoader = Hls.DefaultConfig.loader;
@@ -766,12 +769,9 @@ function safePlay(okMsg) {
       hideOverlay();
       setStatus(okMsg + ' (음소거 자동재생 · 🔊 소리 켜기 탭)');
     }).catch(() => {
-      if (!triedFallback && window.Hls && Hls.isSupported() && !hls && current) {
-        triedFallback = true;
-        playChannel(current, 'hlsjs');
-      } else {
-        showOverlay('화면을 탭해 재생해 주세요', 'iOS 자동 재생이 제한되어 있습니다. 재생 버튼 또는 [VLC로 열기]를 눌러 주세요.', true);
-      }
+      // iOS 네이티브 HLS는 CORS를 무시하므로, autoplay/리다이렉트 대기 실패 시
+      // HLS.js로 강제 전환하지 않고 직접 탭 재생을 우선 안내합니다.
+      showOverlay('화면을 탭해 재생해 주세요', 'iOS 자동 재생이 제한되어 있습니다. 아래 재생(▶)을 누르거나 [HLS.js 전환]을 시도해 주세요.', true);
     });
   });
 }
