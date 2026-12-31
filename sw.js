@@ -1,4 +1,4 @@
-const CACHE = 'm3u-player-shell-v14';
+const CACHE = 'm3u-player-shell-v15';
 const HLS_CDN_PREFIX = 'https://cdn.jsdelivr.net/npm/hls.js@';
 
 self.addEventListener('install', (e) => {

@@ -125,6 +125,11 @@
   }
   .chip.active, .chip:hover { background: var(--accent-soft); color: #bfdbfe; border-color: rgba(59,130,246,0.4); }
   .chip.test-chip { border-color: var(--ok); color: var(--ok); font-weight: 700; }
+  .chip.verified-chip { border-color: var(--ok); color: #86efac; font-weight: 800; }
+  .chip.verified-chip.active, .chip.verified-chip:hover { background: rgba(34,197,94,0.2); color: #bbf7d0; border-color: rgba(34,197,94,0.7); }
+  .chip.verified-chip .vdate { font-size: 10px; font-weight: 600; opacity: .85; margin-left: 2px; }
+  .chip.ok-toggle { border-color: rgba(34,197,94,0.45); color: #86efac; }
+  .chip.ok-toggle.active { background: rgba(34,197,94,0.22); color: #bbf7d0; border-color: rgba(34,197,94,0.7); }
   .status-line { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .sidebar {
     background: var(--panel);
@@ -217,7 +222,7 @@
 <body>
 <div class="app">
   <header>
-    <div class="brand">📺 M3U Live Player <span class="badge">v14</span></div>
+    <div class="brand">📺 M3U Live Player <span class="badge">v15</span></div>
     <div class="url-bar">
       <input id="urlInput" type="url" placeholder="https://iptv-org.github.io/iptv/countries/kr.m3u">
       <button class="primary" id="loadBtn">불러오기</button>
@@ -268,6 +273,7 @@
 
     <div class="presets">
       <span>GitHub iptv-org 프리셋:</span>
+      <button class="chip verified-chip" id="verifiedChip" data-url="./verified-all.m3u" title="2026-12-31 전 채널 실시간 점검에서 ✅ 바로재생 확인된 채널만 모은 목록">🟢 바로재생 <small class="vdate" id="vdateTag">확인 중</small></button>
       <button class="chip test-chip" id="testPlayBtn">▶️ 정상 출력 테스트</button>
       <button class="chip" data-url="https://iptv-org.github.io/iptv/countries/kr.m3u">🇰🇷 한국</button>
       <button class="chip" data-url="https://iptv-org.github.io/iptv/countries/jp.m3u">🇯🇵 일본</button>
@@ -453,8 +459,14 @@ function parseCustomKeyBytes(raw) {
 }
 
 const KR_RE = /(kbs|mbc|sbs|ebs|jtbc|tvn|mbn|ytn|yonhap|연합|아리랑|arirang|korea|korean|한국|서울|부산|대구|광주|대전|인천|제주|채널a|조선|tvchosun|kbs1|kbs2|kbsn|ocn|mnet|aniplus|tooniverse|spotv|spo|kbo|국회|ktx|\.kr\b|[가-힣])/i;
+/* verified-all.m3u의 국가 그룹: 한국만 한국으로 보고, 다른 나라 그룹(일본/대만/미국)은 이름·ID로 판단한다 */
+const V_KR_GROUP = /^(?:🇰🇷\s*)?한국$/;
+const V_OTHER_GROUP = /^(?:🇯🇵\s*)?일본$|^(?:🇹🇼\s*)?대만$|^(?:🇺🇸\s*)?미국$/;
 function isKoreanChannel(ch) {
-  return KR_RE.test(`${ch.name || ''} ${ch.group || ''} ${ch.id || ''} ${ch.url || ''}`);
+  const g = (ch.group || '').trim();
+  if (V_KR_GROUP.test(g)) return true;
+  if (V_OTHER_GROUP.test(g)) return KR_RE.test(`${ch.name || ''} ${ch.id || ''} ${ch.url || ''}`);
+  return KR_RE.test(`${ch.name || ''} ${g} ${ch.id || ''} ${ch.url || ''}`);
 }
 
 function applyTheme(theme) {
@@ -473,6 +485,77 @@ let currentTab = 'all';
 let currentCat = 'ALL';
 let hls = null;
 let renderLimit = 250;
+let okOnly = false;
+let verify = null; /* 실시간 점검 결과: { date, checkedAt, summary, ok:Set(hash), proxy:Set(hash), dead:Set(hash) } */
+const statusCache = new Map();
+const STATUS_META = {
+  ok:          { rank: 0, badge: ' · ✅ 바로재생' },
+  proxy:       { rank: 1, badge: ' · 🟡 프록시/VLC' },
+  http:        { rank: 2, badge: ' · ⚠️ HTTP(VLC)' },
+  unknown:     { rank: 3, badge: ' · ⚪ 미확인' },
+  dead:        { rank: 4, badge: ' · ❌ 오프라인/차단' },
+  unsupported: { rank: 5, badge: ' · 🚫 미지원' }
+};
+/* verified-status.json의 해시와 같은 64비트 FNV-1a (h1.h2, base36) */
+function hashUrl(u) {
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  const s = String(u || '');
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ c, 2246822519) >>> 0;
+  }
+  return h1.toString(36) + '.' + h2.toString(36);
+}
+function computeStatus(u) {
+  if (!verify) return null;
+  if (/^https:\/\//i.test(u)) {
+    const h = hashUrl(u);
+    if (verify.ok.has(h)) return 'ok';
+    if (verify.proxy.has(h)) return 'proxy';
+    if (verify.dead.has(h)) return 'dead';
+    if (/\.mpd(\?|$)/i.test(u)) return 'dead';
+    return 'unknown'; /* 비표준 포트 등 이 서버에서 확인하지 못한 주소 */
+  }
+  if (/^http:\/\//i.test(u)) return 'http';
+  return 'unsupported';
+}
+function channelStatus(ch) {
+  if (!verify) return null;
+  const u = (ch && ch.url) || '';
+  if (!statusCache.has(u)) statusCache.set(u, computeStatus(u));
+  return statusCache.get(u);
+}
+function statusRank(ch) {
+  if (!verify) return protoRank(ch);
+  const st = channelStatus(ch);
+  return st && STATUS_META[st] ? STATUS_META[st].rank : 6;
+}
+function statusLabel(ch) {
+  if (!verify) return protoLabel(ch);
+  const st = channelStatus(ch);
+  return st && STATUS_META[st] ? STATUS_META[st].badge : '';
+}
+async function loadVerifyStatus() {
+  try {
+    const res = await fetch('./verified-status.json', { cache: 'no-store' });
+    if (!res.ok) return;
+    const d = await res.json();
+    if (!d || !Array.isArray(d.ok)) return;
+    verify = {
+      date: d.date || '', checkedAt: d.checkedAt || '', summary: d.summary || {},
+      ok: new Set(d.ok), proxy: new Set(d.proxy || []), dead: new Set(d.dead || [])
+    };
+    statusCache.clear();
+    const tag = $('vdateTag');
+    if (tag) tag.textContent = verify.date ? `${verify.date.slice(5).replace('-', '/')} 확인` : '확인';
+    const sm = (d.summary && d.summary.all) || null;
+    if (sm && !current) {
+      $('nowSub').textContent = `실시간 점검 ${verify.date} 확인 · ✅ 바로재생 ${sm.ok} · 🟡 프록시 ${sm.proxy} · ⚠️ HTTP ${sm.http} · ❌ 오프라인 ${sm.dead}`;
+    }
+    if (channels.length) { buildCategories(); applyFilter(); }
+  } catch {}
+}
 
 /* url -> 채널 정보. 이전 버전(주소 문자열만 저장)도 읽는다 */
 const favs = new Map((() => { try { return JSON.parse(storeGet(STORAGE_FAV) || '[]'); } catch { return []; } })()
@@ -616,6 +699,19 @@ function buildCategories() {
   const cats = Object.entries(counts).sort((a,b) => b[1] - a[1]).slice(0, 24);
   const row = $('catRow');
   row.innerHTML = '';
+  const tog = document.createElement('button');
+  tog.className = 'chip ok-toggle' + (okOnly ? ' active' : '');
+  tog.textContent = '✅ 바로재생만';
+  tog.title = verify && verify.date ? `${verify.date} 확인된 바로재생 채널만 보기` : '실시간 점검 정보를 불러오는 중';
+  tog.onclick = () => {
+    if (!verify) { setStatus('실시간 점검 정보를 아직 불러오지 못했습니다.'); return; }
+    okOnly = !okOnly;
+    renderLimit = 250;
+    buildCategories();
+    applyFilter();
+    setStatus(okOnly ? `✅ 바로재생만 표시 중 (${filtered.length}개) · ${verify.date} 확인` : '전체 채널 표시 중');
+  };
+  row.appendChild(tog);
   const mk = (label, val) => {
     const b = document.createElement('button');
     b.className = 'chip' + (currentCat === val ? ' active' : '');
@@ -657,12 +753,13 @@ function applyFilter() {
     base = recents.map(u => channels.find(c => c.url === u) || favs.get(u) || { name: u.split(/[?#]/)[0].split('/').filter(Boolean).pop() || u, group: '최근 재생', logo: '', id: '', url: u });
   }
   filtered = base.filter(c => {
+    if (okOnly && channelStatus(c) !== 'ok') return false;
     if (currentCat !== 'ALL' && c.group !== currentCat) return false;
     if (!q) return true;
     return c.name.toLowerCase().includes(q) || c.group.toLowerCase().includes(q) || c.url.toLowerCase().includes(q);
   });
   if (currentTab !== 'recent') {
-    filtered.sort((a, b) => protoRank(a) - protoRank(b));
+    filtered.sort((a, b) => (statusRank(a) - statusRank(b)) || (protoRank(a) - protoRank(b)));
   }
   renderList();
 }
@@ -688,7 +785,7 @@ function renderList() {
     }
     const meta = document.createElement('div'); meta.className = 'ch-meta';
     const n = document.createElement('div'); n.className = 'ch-name'; n.textContent = ch.name;
-    const g = document.createElement('div'); g.className = 'ch-grp'; g.textContent = ch.group + protoLabel(ch);
+    const g = document.createElement('div'); g.className = 'ch-grp'; g.textContent = ch.group + statusLabel(ch);
     meta.append(n, g);
     const star = document.createElement('button');
     star.className = 'star' + (favs.has(ch.url) ? ' on' : '');
@@ -1132,7 +1229,7 @@ function applyPlaylist(text, label, base) {
   updateCounts();
   buildCategories();
   applyFilter();
-  setStatus(`${channels.length}개 채널 로드 완료 (${label})`);
+  setStatus(`${channels.length}개 채널 로드 완료 (${label})${verify && verify.date ? ` · 점검 ${verify.date} 확인` : ''}`);
   if (channels.length) hideOverlay();
   else showOverlay('채널 없음', '유효한 #EXTINF / 스트림 URL을 찾지 못했습니다.');
 }
@@ -1250,7 +1347,9 @@ document.querySelectorAll('.presets .chip[data-url]').forEach(b => {
     document.querySelectorAll('.presets .chip').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
     storeDel(STORAGE_LAST_LIST);
-    loadFromUrl(b.dataset.url, false);
+    let u = b.dataset.url;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) { try { u = new URL(u, location.href).href; } catch {} }
+    loadFromUrl(u, false);
   };
 });
 document.querySelectorAll('.tabs button').forEach(b => {
@@ -1306,6 +1405,7 @@ applySize(storeGet(STORAGE_SIZE) || 'sm');
 applyTheme(storeGet(STORAGE_THEME) || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
 applyProxyQueryParam();
 updateCounts();
+loadVerifyStatus();
 showOverlay('한국 채널 불러오는 중...', 'iptv-org 한국 채널(kr.m3u)을 자동으로 불러옵니다.');
 (async () => {
   const id = storeGet(STORAGE_LAST_LIST);
